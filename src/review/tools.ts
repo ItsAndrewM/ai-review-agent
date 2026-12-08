@@ -1,4 +1,4 @@
-import { Type, type Message } from "@earendil-works/pi-ai"
+import type { Message } from "@earendil-works/pi-ai"
 import {
   defineExtension,
   defineTool,
@@ -9,6 +9,7 @@ import {
   type Extension,
   type ToolExecutionResult,
 } from "@earendil-works/pi-durable"
+import { Type } from "typebox"
 import type { Static } from "typebox"
 import type { GitHubClient, PullRequestInfo } from "../github/client.ts"
 import { filterGlobs, isFiltered, type ChangedFile } from "../github/diff.ts"

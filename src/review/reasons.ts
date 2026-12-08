@@ -1,4 +1,4 @@
-import { Type } from "@earendil-works/pi-ai"
+import { Type } from "typebox"
 import type { Static } from "typebox"
 import { comparableText } from "../github/diff.ts"
 import type { ReviewSubmissionInput } from "./findings.ts"

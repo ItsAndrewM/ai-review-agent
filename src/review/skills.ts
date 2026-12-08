@@ -1,11 +1,12 @@
-import type {
-  SkillContent,
-  SkillDescriptor,
-  SkillManifest,
-  SkillManifestEntry,
-  SkillResource,
-  SkillResourceDescriptor,
-  SkillSource,
+import {
+  manifest,
+  type ListedSkill,
+  type SkillManifest,
+  type SkillManifestEntry,
+  type SkillManifestResource,
+  type SkillResource,
+  type SkillResourceInfo,
+  type SkillSource,
 } from "agents/skills"
 import { Type, type Static } from "typebox"
 import { Value } from "typebox/value"
@@ -81,11 +82,10 @@ const groupByDirectory = (files: readonly SkillFile[]): Map<string, SkillFile[]>
   return groups
 }
 
-const resourceOf = ({ path, content }: SkillFile): SkillResource => ({
+const resourceOf = ({ path, content }: SkillFile): SkillManifestResource => ({
   path,
   kind: path.startsWith(REFERENCES_PREFIX) ? "reference" : "file",
   encoding: "text",
-  size: utf8.encode(content).length,
   content,
 })
 
@@ -109,15 +109,8 @@ const entryFrom = (
   body: string,
   resources: readonly SkillFile[],
 ): SkillManifestEntry => {
-  const entry: SkillManifestEntry = {
-    name: name.trim(),
-    description: description.trim(),
-    body,
-    resources: resources.map(resourceOf),
-  }
-  if (metadata) entry.metadata = metadata
-  if (metadata?.version !== undefined) entry.version = String(metadata.version)
-  return entry
+  const entry = { name: name.trim(), description: description.trim(), body, resources: resources.map(resourceOf) }
+  return metadata === undefined ? entry : { ...entry, metadata }
 }
 
 const entryOf = (directory: string, skillFile: SkillFile, others: readonly SkillFile[]): SkillManifestEntry => {
@@ -144,7 +137,7 @@ export function describedSkillEntry(
   return described === undefined ? undefined : entryFrom({ ...described, name }, body, resources)
 }
 
-export function buildSkillManifest(files: readonly SkillFile[], fingerprint: string): SkillManifest {
+export function buildSkillManifest(files: readonly SkillFile[]): SkillManifest {
   const skills: SkillManifestEntry[] = []
   for (const [directory, members] of groupByDirectory(sortedByPath(files))) {
     const skillFile = members.find(({ path }) => path === SKILL_FILE)
@@ -152,77 +145,115 @@ export function buildSkillManifest(files: readonly SkillFile[], fingerprint: str
     const others = members.filter(({ path }) => path !== SKILL_FILE)
     skills.push(entryOf(directory, skillFile, others))
   }
-  return { id: "builtin", fingerprint, skills }
+  return { id: "builtin", skills }
 }
 
-const descriptorOf = (entry: SkillManifestEntry): SkillDescriptor => {
-  const descriptor: SkillDescriptor = { name: entry.name, description: entry.description }
-  if (entry.version !== undefined) descriptor.version = entry.version
-  if (entry.metadata !== undefined) descriptor.metadata = entry.metadata
-  return descriptor
+const sizeOf = (definition: SkillManifest, skill: string, path: string): number | undefined => {
+  const content = definition.skills
+    .find(({ name }) => name.trim() === skill)
+    ?.resources?.find((resource) => resource.path === path)?.content
+  return content === undefined ? undefined : utf8.encode(content).length
 }
 
-const withoutContent = ({ content: _content, ...descriptor }: SkillResource): SkillResourceDescriptor => descriptor
+const bundledInfo =
+  (definition: SkillManifest, skill: string) =>
+  ({ mimeType: _mimeType, size: _size, ...info }: SkillResourceInfo): SkillResourceInfo => {
+    const size = sizeOf(definition, skill, info.path)
+    return size === undefined ? info : { ...info, size }
+  }
 
-const contentOf = (entry: SkillManifestEntry): SkillContent => ({
-  ...descriptorOf(entry),
-  body: entry.body,
-  resources: (entry.resources ?? []).map(withoutContent),
+const bundledResource = (
+  definition: SkillManifest,
+  skill: string,
+  { mimeType: _mimeType, size: _size, ...resource }: SkillResource,
+): SkillResource => {
+  const size = sizeOf(definition, skill, resource.path)
+  return size === undefined ? resource : { ...resource, size }
+}
+
+const bundledListing = (definition: SkillManifest, listed: ListedSkill): ListedSkill => ({
+  ...listed,
+  resources: listed.resources.map(bundledInfo(definition, listed.skill.name)),
 })
 
-export function manifestSource(manifest: SkillManifest): SkillSource {
-  const entryNamed = (name: string) => manifest.skills.find((entry) => entry.name === name)
+export function manifestSource(definition: SkillManifest): SkillSource {
+  const source = manifest(definition)
   return {
-    id: manifest.id,
-    fingerprint: manifest.fingerprint,
-    list: async () => manifest.skills.map(descriptorOf),
-    load: async (name) => {
-      const entry = entryNamed(name)
-      return entry ? contentOf(entry) : null
+    id: source.id,
+    list: async () => {
+      const listed = await source.list()
+      if (!listed.ok) return listed
+      const skills = listed.value.skills.map((skill) => bundledListing(definition, skill))
+      return { ok: true, value: { ...listed.value, skills } }
     },
-    readResource: async (name, path) => {
-      const resource = entryNamed(name)?.resources?.find((candidate) => candidate.path === path)
-      return resource ? { ...resource } : null
+    readResource: async (skill, path) => {
+      const read = await source.readResource(skill, path)
+      return read.ok ? { ok: true, value: bundledResource(definition, skill, read.value) } : read
     },
   }
+}
+
+export async function loadSkill(source: SkillSource, name: string): Promise<ListedSkill> {
+  const listed = await source.list()
+  if (!listed.ok) throw listed.error
+  const found = listed.value.skills.find(({ skill }) => skill.name === name)
+  if (found === undefined) throw new Error(`the ${name} skill is missing from the bundle`)
+  return found
+}
+
+async function readResource(source: SkillSource, listed: ListedSkill, path: string): Promise<SkillResource> {
+  const resource = listed.resources.find((candidate) => candidate.path === path)
+  if (resource === undefined)
+    throw new Error(`the ${listed.skill.name} skill's resource ${path} is missing from the bundle`)
+  const read = await source.readResource(listed.skill.name, resource.path)
+  if (!read.ok) throw read.error
+  return read.value
+}
+
+export async function loadResource(source: SkillSource, name: string, path: string): Promise<SkillResource> {
+  return readResource(source, await loadSkill(source, name), path)
+}
+
+export function loadReferences(source: SkillSource, listed: ListedSkill): Promise<SkillResource[]> {
+  const references = listed.resources.filter(({ kind }) => kind === "reference")
+  return Promise.all(references.map(({ path }) => readResource(source, listed, path)))
 }
 
 const attributes = (pairs: readonly Attribute[]): string =>
   pairs.map(([name, value]) => (value === undefined ? "" : ` ${name}="${value.replaceAll('"', "&quot;")}"`)).join("")
 
-const fileElement = (resource: SkillResourceDescriptor): string => {
+const fileElement = (resource: SkillResourceInfo): string => {
   const size = resource.size === undefined ? undefined : String(resource.size)
   const opening = attributes([
     ["kind", resource.kind],
-    ["encoding", resource.encoding ?? "text"],
+    ["encoding", resource.encoding],
     ["size", size],
   ])
   return `  <file${opening}>${resource.path}</file>`
 }
 
-const describeResource = (resource: SkillResourceDescriptor): string => {
+const describeResource = (resource: SkillResourceInfo): string => {
   const details = [
     resource.kind,
-    resource.encoding ?? "text",
+    resource.encoding,
     resource.mimeType,
     resource.size === undefined ? undefined : `${resource.size} bytes`,
   ].filter((detail) => detail !== undefined)
   return `- ${resource.path} (${details.join(", ")})`
 }
 
-const resourceElements = (resources: readonly SkillResourceDescriptor[]): string[] =>
+const resourceElements = (resources: readonly SkillResourceInfo[]): string[] =>
   resources.length === 0 ? [] : ["<skill_resources>", ...resources.map(fileElement), "</skill_resources>"]
 
-const resourceSummary = (resources: readonly SkillResourceDescriptor[]): string =>
+const resourceSummary = (resources: readonly SkillResourceInfo[]): string =>
   resources.length === 0
     ? "No bundled resources."
     : ["Bundled resources:", ...resources.map(describeResource)].join("\n")
 
-export function renderActivatedSkill(skill: SkillContent): string {
-  const resources = skill.resources ?? []
+export function renderActivatedSkill({ skill, resources }: ListedSkill): string {
   const opening = attributes([
     ["name", skill.name],
-    ["version", skill.version],
+    ["version", skill.metadata["version"]],
   ])
   return [
     `<skill_content${opening}>`,
@@ -239,13 +270,13 @@ const skillResourceElement = (skillName: string, resource: SkillResource): strin
     ["name", skillName],
     ["path", resource.path],
     ["kind", resource.kind],
-    ["encoding", resource.encoding ?? "text"],
+    ["encoding", resource.encoding],
     ["mimeType", resource.mimeType],
   ])
   return [`<skill_resource${opening}>`, resource.content.trimEnd(), "</skill_resource>"].join("\n")
 }
 
-export function renderSkillWithResources(skill: SkillContent, resources: readonly SkillResource[]): string {
-  const elements = resources.map((resource) => skillResourceElement(skill.name, resource))
+export function renderSkillWithResources(skill: ListedSkill, resources: readonly SkillResource[]): string {
+  const elements = resources.map((resource) => skillResourceElement(skill.skill.name, resource))
   return [renderActivatedSkill(skill), ...elements].join("\n\n")
 }

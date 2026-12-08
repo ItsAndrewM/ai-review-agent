@@ -16,8 +16,8 @@ async function options() {
   directories.push(directory)
   const budget = await SpendBudget.open(join(directory, "spend.jsonl"), 15)
   return {
-    modelId: "@cf/zai-org/glm-5.3-flash",
-    thinking: "low" as const,
+    modelId: "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+    thinking: "high" as const,
     account: "a",
     token: "t",
     budget,
@@ -29,14 +29,14 @@ describe("openModel", () => {
   it("refuses a thinking level the model would clamp", async () => {
     const opened = await options()
     expect(() => openModel({ ...opened, thinking: "medium" })).toThrow(
-      'Thinking level "medium" is not one @cf/zai-org/glm-5.3-flash runs; it supports low, high, max.',
+      'Thinking level "medium" is not one @cf/deepseek-ai/deepseek-v4.1-flash-1017 runs; it supports off, high, max.',
     )
   })
 
   it("opens a supported level without a model call", async () => {
-    const model = openModel({ ...(await options()), thinking: "high" })
-    expect(model.id).toBe("@cf/zai-org/glm-5.3-flash")
-    expect(model.thinking).toBe("high")
+    const model = openModel({ ...(await options()), thinking: "max" })
+    expect(model.id).toBe("@cf/deepseek-ai/deepseek-v4.1-flash-1017")
+    expect(model.thinking).toBe("max")
   })
 
   it("refuses a model the pinned catalog lacks", async () => {

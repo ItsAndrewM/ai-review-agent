@@ -3,9 +3,10 @@ import type {
   Extension,
   Registry,
   ToolExecutionResult,
+  ToolPark,
   ToolRegistration,
 } from "@earendil-works/pi-durable"
-import type { SkillManifestEntry, SkillSource } from "agents/skills"
+import type { ListedSkill, SkillManifestEntry, SkillSource } from "agents/skills"
 import { Type, type Static } from "typebox"
 import { Value } from "typebox/value"
 import { isSymlink, type TreeEntry } from "../github/client.ts"
@@ -364,7 +365,7 @@ export function skillSourceFor(states: readonly SkillState[], fingerprint: strin
   const skills = states.flatMap((state) => (state.kind === "offered" ? [state.entry] : []))
   if (skills.length === 0) return undefined
   return {
-    source: manifestSource({ id: REPOSITORY_SOURCE, fingerprint, skills }),
+    source: manifestSource({ id: REPOSITORY_SOURCE, skills }),
     fingerprint,
     names: skills.map(({ name }) => name),
   }
@@ -403,14 +404,19 @@ export function skillsStartFields({ offered, loadsSkipped }: RepositorySkills): 
   }
 }
 
+const hiddenFromCatalog = (listed: ListedSkill): ListedSkill => ({
+  ...listed,
+  skill: { ...listed.skill, metadata: { ...listed.skill.metadata, [HIDDEN_FROM_CATALOG]: "true" } },
+})
+
 export function unlisted(source: SkillSource): SkillSource {
   return {
     ...source,
-    list: async () =>
-      (await source.list()).map((descriptor) => ({
-        ...descriptor,
-        metadata: { ...descriptor.metadata, [HIDDEN_FROM_CATALOG]: true },
-      })),
+    list: async () => {
+      const listed = await source.list()
+      if (!listed.ok) return listed
+      return { ok: true, value: { ...listed.value, skills: listed.value.skills.map(hiddenFromCatalog) } }
+    },
   }
 }
 
@@ -442,7 +448,9 @@ export async function restoredCatalog(
   return catalogFor(builtin, offered)
 }
 
-export function outputFromContent(result: ToolExecutionResult | ContentOnlyResult): ToolExecutionResult {
+type ToolOutcome = ToolExecutionResult | ToolPark
+
+export function outputFromContent(result: ToolOutcome | ContentOnlyResult): ToolOutcome {
   if (!Value.Check(ContentOnlyResult, result)) return result
   const { content, ...rest } = result
   return { ...rest, output: content }
@@ -451,18 +459,18 @@ export function outputFromContent(result: ToolExecutionResult | ContentOnlyResul
 type ExecuteArgs = Partial<Parameters<ToolRegistration["execute"]>>
 
 export const withOutputFromContent =
-  <Args extends ExecuteArgs>(execute: (...args: Args) => Promise<ToolExecutionResult | ContentOnlyResult>) =>
-  async (...args: Args): Promise<ToolExecutionResult> =>
+  <Args extends ExecuteArgs>(execute: (...args: Args) => Promise<ToolOutcome | ContentOnlyResult>) =>
+  async (...args: Args): Promise<ToolOutcome> =>
     outputFromContent(await execute(...args))
 
 export const ACTIVATION_ARGS = Type.Object({ name: Type.String() })
 
 export const withActivationReport =
   <Args extends ExecuteArgs>(
-    execute: (...args: Args) => Promise<ToolExecutionResult | ContentOnlyResult>,
+    execute: (...args: Args) => Promise<ToolOutcome | ContentOnlyResult>,
     report: ReportActivation,
   ) =>
-  async (...args: Args): Promise<ToolExecutionResult | ContentOnlyResult> => {
+  async (...args: Args): Promise<ToolOutcome | ContentOnlyResult> => {
     const result = await execute(...args)
     if (Value.Check(ACTIVATION_ARGS, args[0]) && activated(result)) await report(args[0].name, args[1]?.conversationId)
     return result
@@ -470,8 +478,9 @@ export const withActivationReport =
 
 export const SKILL_NOT_FOUND = "Skill not found:"
 
-function activated(result: ToolExecutionResult | ContentOnlyResult): boolean {
+function activated(result: ToolOutcome | ContentOnlyResult): boolean {
   if (Value.Check(ContentOnlyResult, result)) return !saysNotFound(result.content)
+  if (result.kind !== undefined) return false
   return result.isError !== true && !saysNotFound(result.output ?? [])
 }
 

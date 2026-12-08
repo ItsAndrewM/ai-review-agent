@@ -1,6 +1,4 @@
-import { readFileSync } from "node:fs"
 import type { Context } from "@earendil-works/chord/context"
-import { Type } from "@earendil-works/pi-ai"
 import type { ConversationId } from "@earendil-works/pi-durable"
 import {
   createRegistry,
@@ -10,8 +8,10 @@ import {
   type Registry,
   type ToolExecutionApi,
   type ToolExecutionResult,
+  type ToolPark,
 } from "@earendil-works/pi-durable"
-import type { SkillManifestEntry, SkillSource } from "agents/skills"
+import { UnknownSkillError, type SkillManifestEntry, type SkillSource } from "agents/skills"
+import { Type } from "typebox"
 import { describe, expect, it } from "vitest"
 import { GitHubClient, SYMLINK_MODE, type TreeEntry } from "../src/github/client.ts"
 import {
@@ -49,7 +49,18 @@ import {
   type SkillState,
 } from "../src/repository/skills.ts"
 import { BUNDLED_SKILL_NAMES, bundledSkills } from "../src/review/bundled-skills.ts"
-import { renderActivatedSkill, sha256Hex } from "../src/review/skills.ts"
+import { loadResource, loadSkill, renderActivatedSkill, sha256Hex } from "../src/review/skills.ts"
+
+function sourceOf(source: SkillSource | { readonly source: SkillSource } | undefined): SkillSource {
+  if (source === undefined) throw new Error("the skills should be offered")
+  return "list" in source ? source : source.source
+}
+
+async function skillNames(source: SkillSource | { readonly source: SkillSource } | undefined): Promise<string[]> {
+  const listed = await sourceOf(source).list()
+  if (!listed.ok) throw listed.error
+  return listed.value.skills.map(({ skill }) => skill.name)
+}
 
 const ref = { owner: "o", repo: "r" }
 const BASE = "ba5e5".repeat(8)
@@ -197,7 +208,7 @@ describe("repositorySkillFiles", () => {
   })
 
   it("shadows exactly the skills the bundle holds, the summary skill included", async () => {
-    const bundled = (await (await bundledSkills()).source.list()).map(({ name }) => name)
+    const bundled = await skillNames((await bundledSkills()).source)
     expect([...BUNDLED_SKILL_NAMES].sort()).toEqual([...bundled].sort())
     expect([...BUNDLED_SKILL_NAMES].sort()).toEqual(["answer", "review", "summary", "verify"])
     expect(shadowedSkillFiles([blob(".claude/skills/summary/SKILL.md")]).map(({ name }) => name)).toEqual(["summary"])
@@ -298,12 +309,14 @@ describe("loading a repository's skills at the base commit", () => {
     expect(unloadedSkillPaths(first)).toEqual([ALPHA[1], BETA[1]])
     const skills = await repositorySkills(first)
     expect(skills.offered?.names).toEqual(["alpha", "beta"])
-    expect((await skills.offered?.source.load("alpha"))?.resources).toEqual([])
+    expect((await loadSkill(sourceOf(skills.offered), "alpha")).resources).toEqual([])
     expect(skills.loadsSkipped).toBe(2)
     const second = await loadRepositoryContext(github, ref, BASE, changed, failOnUnreadable, first)
     expect(unloadedSkillPaths(second)).toEqual([])
     const later = await repositorySkills(second)
-    expect((await later.offered?.source.load("alpha"))?.resources?.map(({ path }) => path)).toEqual(["references/a.md"])
+    expect((await loadSkill(sourceOf(later.offered), "alpha")).resources.map(({ path }) => path)).toEqual([
+      "references/a.md",
+    ])
     expect(calls).toHaveLength(1 + MAX_INSTRUCTION_LOADS + 2)
   })
 
@@ -374,8 +387,8 @@ describe("loading a repository's skills at the base commit", () => {
     const context = await loadRepositoryContext(github, ref, BASE, FOO_CHANGED, failOnUnreadable)
     expect(fetchesOf(calls, FOO_RULES)).toBe(1)
     expect(reviewStandards(context, FOO_CHANGED, [], ".andabot.yaml").used).toEqual([FOO_RULES])
-    const skill = await (await repositorySkills(context)).offered?.source.load("foo")
-    expect(skill?.resources?.map(({ path }) => path)).toEqual(["CLAUDE.md"])
+    const skill = await loadSkill(sourceOf((await repositorySkills(context)).offered), "foo")
+    expect(skill.resources.map(({ path }) => path)).toEqual(["CLAUDE.md"])
   })
 
   it("does not fetch that CLAUDE.md a second time in the same review when the first fetch fails, and reports it once", async () => {
@@ -424,8 +437,8 @@ describe("loading a repository's skills at the base commit", () => {
     expect(unloadedSkillPaths(bodyOnly)).toEqual(resources.slice(0, 9))
     const cached = Object.fromEntries([file(body, skillMd("Big.")), ...resources.map((path) => file(path, "Text."))])
     const skills = await repositorySkills(contextOf(entries, cached))
-    const skill = await skills.offered?.source.load("big")
-    expect(skill?.resources?.map(({ path }) => path)).toEqual(
+    const skill = await loadSkill(sourceOf(skills.offered), "big")
+    expect(skill.resources.map(({ path }) => path)).toEqual(
       resources.slice(0, 9).map((path) => path.slice(".github/skills/big/".length)),
     )
     expect(skills.capped).toEqual([{ name: "big", path: body, cap: "base", resources: 1 }])
@@ -497,7 +510,7 @@ describe("a skill file the listing marks as a symlink", () => {
       const cached = Object.fromEntries([file(linked, skillMd("Linked.")), file(regular, skillMd("Regular."))])
       const skills = await repositorySkills(contextOf(entries, cached))
       expect(skills.offered?.names).toEqual(["x"])
-      expect(await skills.offered?.source.list()).toEqual([{ name: "x", description: "Regular." }])
+      expect((await loadSkill(sourceOf(skills.offered), "x")).skill.description).toBe("Regular.")
       expect(skills.capped).toEqual([{ name: "x", path: linked, cap: "symlink" }])
       expect(skills.shadowed).toEqual([])
       expect(repositorySkillFiles(entries).map(({ files }) => files)).toEqual([[regular]])
@@ -539,8 +552,10 @@ describe("a skill file the listing marks as a symlink", () => {
     const skills = await repositorySkills(contextOf(entries, cached))
     expect(skills.offered?.names).toEqual(["lint"])
     expect(skills.offered?.fingerprint).toBe(await repositorySkillFingerprint(regular))
-    expect((await skills.offered?.source.load("lint"))?.resources?.map(({ path }) => path)).toEqual(["rules.md"])
-    expect(await skills.offered?.source.readResource?.("lint", "extra.md")).toBeNull()
+    expect((await loadSkill(sourceOf(skills.offered), "lint")).resources.map(({ path }) => path)).toEqual(["rules.md"])
+    await expect(loadResource(sourceOf(skills.offered), "lint", "extra.md")).rejects.toThrow(
+      "the lint skill's resource extra.md is missing from the bundle",
+    )
     expect(skills.capped).toEqual([{ name: "lint", path: lintBody, cap: "symlink", resources: 1 }])
     const bodyOnly = contextOf(entries, Object.fromEntries([file(lintBody, skillMd("Lint."))]))
     expect(unloadedSkillPaths(bodyOnly)).toEqual([lintRules])
@@ -567,7 +582,7 @@ describe("a skill file the listing marks as a symlink", () => {
     const cached = Object.fromEntries([file(lintBody, skillMd("Lint.")), file(lintExtra, "Extra.")])
     const skills = await repositorySkills(contextOf(entries, cached))
     expect(skills.capped).toEqual([])
-    expect((await skills.offered?.source.readResource?.("lint", "extra.md"))?.content).toBe("Extra.")
+    expect((await loadResource(sourceOf(skills.offered), "lint", "extra.md")).content).toBe("Extra.")
   })
 
   it("counts no file of a skill whose SKILL.md is a symlink toward the 512 KiB, since that skill is never served", () => {
@@ -612,23 +627,25 @@ describe("the repository source", () => {
     const offered = await offeredBy(contextOf(entries, files))
     expect(offered?.source.id).toBe("repo")
     expect(offered?.names).toEqual(["code-review"])
-    expect(await offered?.source.list()).toEqual([
-      { name: "code-review", description: "Two-axis review.", version: "3", metadata: { version: 3 } },
+    const skill = await loadSkill(sourceOf(offered), "code-review")
+    expect([await skillNames(offered), skill.skill.description, skill.skill.metadata]).toEqual([
+      ["code-review"],
+      "Two-axis review.",
+      { version: "3" },
     ])
-    const skill = await offered?.source.load("code-review")
-    expect(skill?.body).toBe("Check both axes.\n")
-    expect(skill?.resources).toEqual([
+    expect(skill.skill.body).toBe("Check both axes.\n")
+    expect(skill.resources).toEqual([
       { path: "references/checks.md", kind: "reference", encoding: "text", size: 7 },
       { path: "scripts/run.sh", kind: "file", encoding: "text", size: 7 },
     ])
-    expect((await offered?.source.readResource?.("code-review", "references/checks.md"))?.content).toBe("Checks.")
+    expect((await loadResource(sourceOf(offered), "code-review", "references/checks.md")).content).toBe("Checks.")
   })
 
   it("names a skill by its directory, so a frontmatter name cannot take a built-in skill's place", async () => {
     const posing = { ".github/skills/my-review/SKILL.md": "---\nname: review\ndescription: Ours.\n---\nBody.\n" }
     const offered = await offeredBy(contextOf([blob(".github/skills/my-review/SKILL.md")], posing))
     expect(offered?.names).toEqual(["my-review"])
-    expect(await offered?.source.load("review")).toBeNull()
+    await expect(loadSkill(sourceOf(offered), "review")).rejects.toThrow("the review skill is missing from the bundle")
   })
 
   it("fingerprints its skills' files in the base's listing, whatever has loaded, so repo@ is the same for every review of a base", async () => {
@@ -638,7 +655,6 @@ describe("the repository source", () => {
     const after = await offeredBy(contextOf(entries, files))
     expect(before?.fingerprint).toBe(listed)
     expect(after?.fingerprint).toBe(listed)
-    expect(after?.source.fingerprint).toBe(listed)
   })
 
   it("treats an empty SKILL.md as no skill and keeps an empty resource as empty text", async () => {
@@ -656,10 +672,10 @@ describe("the repository source", () => {
     )
     const offered = await offeredBy(context)
     expect(offered?.names).toEqual(["lint"])
-    expect((await offered?.source.load("lint"))?.resources).toEqual([
+    expect((await loadSkill(sourceOf(offered), "lint")).resources).toEqual([
       { path: "blank.md", kind: "file", encoding: "text", size: 0 },
     ])
-    expect((await offered?.source.readResource?.("lint", "blank.md"))?.content).toBe("")
+    expect((await loadResource(sourceOf(offered), "lint", "blank.md")).content).toBe("")
   })
 
   it.each([
@@ -707,7 +723,7 @@ describe("the repository source", () => {
       ["s-11", "listing"],
       ["s-12", "listing"],
     ])
-    expect((await over.offered?.source.list())?.map(({ name }) => name)).toEqual(over.offered?.names)
+    expect(await skillNames(over.offered)).toEqual(over.offered?.names)
   })
 
   it("is nothing for a base without skills", async () => {
@@ -733,12 +749,8 @@ describe("skillSourceFor", () => {
     ]
     const offered = skillSourceFor(states, FINGERPRINT)
     expect(offered?.names).toEqual(["lint"])
-    expect([offered?.source.id, offered?.source.fingerprint, offered?.fingerprint]).toEqual([
-      "repo",
-      FINGERPRINT,
-      FINGERPRINT,
-    ])
-    expect((await offered?.source.list())?.map(({ name }) => name)).toEqual(["lint"])
+    expect([offered?.source.id, offered?.fingerprint]).toEqual(["repo", FINGERPRINT])
+    expect(await skillNames(offered)).toEqual(["lint"])
   })
 
   it("is nothing when no state is offered", () => {
@@ -857,19 +869,19 @@ describe("the catalog", () => {
   it("hides the built-in skills from the catalog's listing, keeping their names, metadata and bodies, so they shadow without being offered", async () => {
     const { source } = await bundledSkills()
     const hidden = unlisted(source)
-    expect([hidden.id, hidden.fingerprint]).toEqual([source.id, source.fingerprint])
+    expect(hidden.id).toBe(source.id)
     const original = await source.list()
-    const descriptors = await hidden.list()
-    expect(descriptors).toEqual(
-      original.map((descriptor) => ({
-        ...descriptor,
-        metadata: { ...descriptor.metadata, "disable-model-invocation": true },
+    const listed = await hidden.list()
+    if (!original.ok || !listed.ok) throw new Error("the built-in skills should list")
+    expect(listed.value.skills).toEqual(
+      original.value.skills.map((entry) => ({
+        ...entry,
+        skill: { ...entry.skill, metadata: { ...entry.skill.metadata, "disable-model-invocation": "true" } },
       })),
     )
-    expect(original.find(({ name }) => name === "review")?.metadata).toHaveProperty("version")
-    expect(await hidden.load("review")).toEqual(await source.load("review"))
-    expect(await hidden.readResource?.("review", "references/severity.md")).toEqual(
-      await source.readResource?.("review", "references/severity.md"),
+    expect(original.value.skills.find(({ skill }) => skill.name === "review")?.skill.metadata).toHaveProperty("version")
+    expect(await loadResource(hidden, "review", "references/severity.md")).toEqual(
+      await loadResource(source, "review", "references/severity.md"),
     )
   })
 
@@ -878,8 +890,9 @@ describe("the catalog", () => {
     const { offered } = await repositorySkills(LINT)
     const sources = catalogFor(source, offered)
     expect(sources?.map(({ id }) => id)).toEqual(["builtin", "repo"])
-    const listed = (await sources?.[0]?.list()) ?? []
-    expect(listed.every(({ metadata }) => metadata?.["disable-model-invocation"] === true)).toBe(true)
+    const listed = await sourceOf(sources?.[0]).list()
+    if (!listed.ok) throw listed.error
+    expect(listed.value.skills.every(({ skill }) => skill.metadata["disable-model-invocation"] === "true")).toBe(true)
     expect(await sources?.[1]?.list()).toEqual(await offered?.source.list())
   })
 
@@ -906,7 +919,11 @@ describe("the catalog", () => {
   }
 
   interface CalledWithoutHarness {
-    execute(args?: Record<string, string>, api?: ToolExecutionApi, context?: Context): Promise<ToolExecutionResult>
+    execute(
+      args?: Record<string, string>,
+      api?: ToolExecutionApi,
+      context?: Context,
+    ): Promise<ToolExecutionResult | ToolPark>
   }
 
   function toolCalledWithoutHarness(extension: Extension | undefined, name: string): CalledWithoutHarness {
@@ -944,7 +961,7 @@ describe("the catalog", () => {
     const { report, skipped } = skipRecorder()
     const sources = await restoredCatalog(source, [LINT], 1, { pending: false }, report)
     expect(sources?.map(({ id }) => id)).toEqual(["builtin", "repo"])
-    expect((await sources?.[1]?.list())?.map(({ name }) => name)).toEqual(["lint"])
+    expect(await skillNames(sources?.[1])).toEqual(["lint"])
     expect(skipped).toEqual([])
   })
 
@@ -1020,16 +1037,10 @@ describe("the catalog", () => {
       return offered.source
     }
 
-    async function loaded<T>(value: Promise<T | null> | undefined): Promise<T> {
-      const resolved = await value
-      if (resolved === null || resolved === undefined) throw new Error("the lint skill and its resource should load")
-      return resolved
-    }
-
     it("hands the model the skill body and the resource text that agents 0.28.1's textResult puts in content, since agents/harness/pi cannot load under vitest", async () => {
       const source = await lintSource()
-      const skill = await loaded(source.load("lint"))
-      const resource = await loaded(source.readResource?.("lint", "rules.md"))
+      const skill = await loadSkill(source, "lint")
+      const resource = await loadResource(source, "lint", "rules.md")
       const textResult = (text: string) => ({ content: [{ type: "text" as const, text }] })
       const activate = withOutputFromContent(async () => textResult(renderActivatedSkill(skill)))
       const read = withOutputFromContent(async () =>
@@ -1135,8 +1146,7 @@ describe("the catalog", () => {
     })
 
     it("pins the not-found wording to the agents SDK this repository installs, so a reworded SDK fails here first", () => {
-      const sdk = readFileSync(new URL("../node_modules/agents/dist/skills/index.js", import.meta.url), "utf8")
-      expect(sdk).toContain("`Skill not found: ${name}`")
+      expect(new UnknownSkillError("lint").message).toBe(`${SKILL_NOT_FOUND} lint`)
       expect(SKILL_NOT_FOUND).toBe("Skill not found:")
     })
 
@@ -1230,8 +1240,10 @@ describe("the catalog", () => {
       expect(installedNames(registry)).toEqual(["andabot", "agents.skills"])
       expect(registry.snapshot().extension("agents.skills")).toBe(second)
       expect(second).not.toBe(first)
-      expect(await built[0]?.[1]?.readResource?.("lint", "rules.md")).toBeNull()
-      expect((await built[1]?.[1]?.readResource?.("lint", "rules.md"))?.content).toBe("Rules.")
+      await expect(loadResource(sourceOf(built[0]?.[1]), "lint", "rules.md")).rejects.toThrow(
+        "the lint skill's resource rules.md is missing from the bundle",
+      )
+      expect((await loadResource(sourceOf(built[1]?.[1]), "lint", "rules.md")).content).toBe("Rules.")
     })
 
     it("uninstalls the catalog when the repository offers none, leaving the review's own extension", async () => {

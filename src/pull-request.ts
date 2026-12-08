@@ -19,7 +19,6 @@ import {
 } from "agents/harness/pi"
 import { Lifecycle, type LifecycleJobContext, type LifecycleJobOutcome } from "agents/lifecycle"
 import { createAI } from "agents/models/pi-ai"
-import type { SkillContent, SkillResource, SkillSource } from "agents/skills"
 import { DurableObject } from "cloudflare:workers"
 import { Type } from "typebox"
 import { Value } from "typebox/value"
@@ -330,7 +329,13 @@ import {
   type ChecksDisplay,
 } from "./review/render.ts"
 import { approvalNote, resolveRefusal, resolveReply, resolveTargets, type ResolveScope } from "./review/resolve.ts"
-import { renderActivatedSkill, renderSkillWithResources } from "./review/skills.ts"
+import {
+  loadReferences,
+  loadResource,
+  loadSkill,
+  renderActivatedSkill,
+  renderSkillWithResources,
+} from "./review/skills.ts"
 import {
   oneClause,
   parseWrittenSummary,
@@ -2817,7 +2822,7 @@ export class PullRequest extends DurableObject<Env> implements ReviewHost {
   private async configureSkillSession(session: PiSession, setup: SkillSetup): Promise<void> {
     const { source } = await bundledSkills()
     const skill = await loadSkill(source, setup.skill)
-    const reference = await loadReference(source, "review", setup.reference)
+    const reference = await loadResource(source, "review", setup.reference)
     await session.reset()
     const conversation = await this.harness.conversation(session.id)
     await conversation.configure(
@@ -3604,21 +3609,4 @@ function unusableSummary(reason: string): SummaryOutcome {
 function attributionOf({ model, fingerprint }: PendingReview): Attribution | undefined {
   if (model === undefined || fingerprint === undefined) return undefined
   return { model, fingerprint }
-}
-
-async function loadSkill(source: SkillSource, name: string): Promise<SkillContent> {
-  const skill = await source.load(name)
-  if (!skill) throw new Error(`the ${name} skill is missing from the bundle`)
-  return skill
-}
-
-function loadReferences(source: SkillSource, skill: SkillContent): Promise<SkillResource[]> {
-  const references = (skill.resources ?? []).filter(({ kind }) => kind === "reference")
-  return Promise.all(references.map(({ path }) => loadReference(source, skill.name, path)))
-}
-
-async function loadReference(source: SkillSource, name: string, path: string): Promise<SkillResource> {
-  const reference = await source.readResource?.(name, path)
-  if (!reference) throw new Error(`the ${name} skill's reference ${path} is missing from the bundle`)
-  return reference
 }
