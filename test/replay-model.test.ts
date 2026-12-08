@@ -48,9 +48,9 @@ describe("openModel", () => {
 })
 
 describe("thinkingLevelOf", () => {
-  it("defaults to low and parses a named level", () => {
-    expect(thinkingLevelOf(undefined)).toBe("low")
-    expect(thinkingLevelOf("high")).toBe("high")
+  it("defaults to high, production's level, and parses a named level", () => {
+    expect(thinkingLevelOf(undefined)).toBe("high")
+    expect(thinkingLevelOf("max")).toBe("max")
     expect(() => thinkingLevelOf("loud")).toThrow('REVIEW_THINKING_LEVEL is "loud"')
   })
 })

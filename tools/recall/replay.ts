@@ -32,7 +32,7 @@ import { standardsAt } from "./standards.ts"
 import { RecallTools, type RecallSource } from "./tools.ts"
 
 const USAGE =
-  "Usage: pnpm recall --inspect | --prompt <sha prefix> | --compare <baseline.json> <run.json> | --rescore <results.json> | --model <Workers AI model id> [--thinking low] [--runs 3] [--case <sha prefix>] [--resume <journal.jsonl>] (a run needs CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN)"
+  "Usage: pnpm recall --inspect | --prompt <sha prefix> | --compare <baseline.json> <run.json> | --rescore <results.json> | --model <Workers AI model id> [--thinking high] [--runs 3] [--case <sha prefix>] [--resume <journal.jsonl>] (a run needs CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN)"
 const ROOT = process.cwd()
 const BOT_LOGIN = "andabot"
 const SPEND_CAP_USD = 20

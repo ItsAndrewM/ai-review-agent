@@ -162,14 +162,10 @@ const bundledInfo =
     return size === undefined ? info : { ...info, size }
   }
 
-const bundledResource = (
-  definition: SkillManifest,
-  skill: string,
-  { mimeType: _mimeType, size: _size, ...resource }: SkillResource,
-): SkillResource => {
-  const size = sizeOf(definition, skill, resource.path)
-  return size === undefined ? resource : { ...resource, size }
-}
+const bundledResource = (definition: SkillManifest, skill: string, resource: SkillResource): SkillResource => ({
+  ...bundledInfo(definition, skill)(resource),
+  content: resource.content,
+})
 
 const bundledListing = (definition: SkillManifest, listed: ListedSkill): ListedSkill => ({
   ...listed,
