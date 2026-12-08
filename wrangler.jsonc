@@ -28,14 +28,17 @@
     // doesn't set it, or can't be read. "false" makes a deploy, such as
     // staging, review only when tagged. Only "false" turns it off.
     "AUTO_REVIEW": "true",
-    // Workers AI model for the review. GLM-5.3 Flash caught all five of #9's
-    // planted defects and posts through the tool, for under a cent a review
-    // (#2). GLM 5.x, Kimi K2.7 Code and DeepSeek V4 need the Workers Paid
-    // plan; gpt-oss-120b and glm-4.7-flash run on Free.
-    "REVIEW_MODEL": "@cf/zai-org/glm-5.3-flash",
+    // Workers AI model for the review. DeepSeek V4.1 Flash since Workers AI
+    // retired GLM-5.3 Flash, the model #2 picked, on 20 Nov 2026 (requests to
+    // it answer 410). It is the cheaper of Cloudflare's two recommended
+    // replacements: $0.30 in and $1.20 out per million tokens, against
+    // GLM-5.3's $1.40 and $4.40. It needs the Workers Paid plan; gpt-oss-120b
+    // and glm-4.7-flash run on Free.
+    "REVIEW_MODEL": "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
     // How hard the review model thinks: off, minimal, low, medium, high, xhigh
-    // or max. Measured on #37, #23 at d1bd6f7, in #34.
-    "REVIEW_THINKING_LEVEL": "low",
+    // or max, of which DeepSeek V4.1 Flash runs off, high and max. GLM-5.3
+    // Flash ran at low, measured on #37, #23 at d1bd6f7, in #34.
+    "REVIEW_THINKING_LEVEL": "high",
     // Most output tokens one model call may ask for, reasoning included. The
     // model's own maximum and its context still cap it. A review's
     // submit_review call grows with its findings, so raise it for large pull
@@ -129,8 +132,8 @@
       "vars": {
         "BOT_LOGIN": "andabot-staging",
         "AUTO_REVIEW": "false",
-        "REVIEW_MODEL": "@cf/zai-org/glm-5.3-flash",
-        "REVIEW_THINKING_LEVEL": "low",
+        "REVIEW_MODEL": "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+        "REVIEW_THINKING_LEVEL": "high",
         "MAX_OUTPUT_TOKENS": "16000",
         "MAX_REVIEW_NEURONS": "10000",
         "MAX_DAILY_NEURONS": "200000",
