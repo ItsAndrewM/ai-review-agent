@@ -37,7 +37,7 @@ export interface BundledSkills {
 
 const assemble = async (): Promise<BundledSkills> => {
   const fingerprint = await fingerprintOf(BUNDLED_SKILL_FILES)
-  return { source: manifestSource(buildSkillManifest(BUNDLED_SKILL_FILES, fingerprint)), fingerprint }
+  return { source: manifestSource(buildSkillManifest(BUNDLED_SKILL_FILES)), fingerprint }
 }
 
 let assembled: Promise<BundledSkills> | undefined

@@ -3,7 +3,13 @@ import { fileURLToPath } from "node:url"
 import { createModels } from "@earendil-works/pi-ai/models"
 import { cloudflareWorkersAIProvider } from "@earendil-works/pi-ai/providers/cloudflare-workers-ai"
 import { outputLimitOf, reviewThinkingLevel } from "../../src/models.ts"
-import { renderSkillWithResources, buildSkillManifest, manifestSource } from "../../src/review/skills.ts"
+import {
+  buildSkillManifest,
+  loadResource,
+  loadSkill,
+  manifestSource,
+  renderSkillWithResources,
+} from "../../src/review/skills.ts"
 import { verifyPrompt, type VerdictInput } from "../../src/review/verify.ts"
 import { SpendBudget, requirePricedModel } from "../replay/budget.ts"
 import { GitFiles } from "../replay/git.ts"
@@ -63,19 +69,14 @@ async function instructions(): Promise<string> {
     readFile(new URL("../../skills/review/references/severity.md", import.meta.url), "utf8"),
   ])
   const source = manifestSource(
-    buildSkillManifest(
-      [
-        { path: "verify/SKILL.md", content: verify },
-        { path: "review/SKILL.md", content: review },
-        { path: "review/references/severity.md", content: severity },
-      ],
-      "replay",
-    ),
+    buildSkillManifest([
+      { path: "verify/SKILL.md", content: verify },
+      { path: "review/SKILL.md", content: review },
+      { path: "review/references/severity.md", content: severity },
+    ]),
   )
-  const skill = await source.load("verify")
-  const reference = await source.readResource?.("review", "references/severity.md")
-  if (skill === null || reference === null || reference === undefined)
-    throw new Error("Verify skill or severity reference is missing")
+  const skill = await loadSkill(source, "verify")
+  const reference = await loadResource(source, "review", "references/severity.md")
   return renderSkillWithResources(skill, [reference])
 }
 

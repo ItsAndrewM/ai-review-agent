@@ -1,12 +1,14 @@
 import { readdirSync, readFileSync, statSync } from "node:fs"
 import { join, relative } from "node:path"
-import type { SkillContent } from "agents/skills"
+import type { SkillSource } from "agents/skills"
 import { describe, expect, it } from "vitest"
 import { renderStandards } from "../src/repository/instructions.ts"
 import { BUNDLED_SKILL_FILES, bundledSkills } from "../src/review/bundled-skills.ts"
 import {
   buildSkillManifest,
   fingerprintOf,
+  loadResource,
+  loadSkill,
   manifestSource,
   renderActivatedSkill,
   renderSkillWithResources,
@@ -27,12 +29,12 @@ const files: SkillFile[] = walk(ROOT).map((full) => ({
 }))
 
 describe("buildSkillManifest", () => {
-  it("lists the four skills with their frontmatter and the review references", () => {
-    const manifest = buildSkillManifest(files, "abc")
+  it("lists the four skills with their frontmatter and the review references", async () => {
+    const manifest = buildSkillManifest(files)
     expect(manifest.id).toBe("builtin")
     expect(manifest.skills.map((s) => s.name).sort()).toEqual(["answer", "review", "summary", "verify"])
     const review = manifest.skills.find((s) => s.name === "review")
-    expect(review?.version).toBe("13")
+    expect((await loadSkill(manifestSource(manifest), "review")).skill.metadata["version"]).toBe("13")
     expect(review?.resources?.map((r) => r.path).sort()).toEqual([
       "CREDITS.md",
       "references/merge-danger.md",
@@ -45,7 +47,7 @@ describe("buildSkillManifest", () => {
   })
 
   it("keeps the review body under 120 lines and every description under 1024 characters", () => {
-    const manifest = buildSkillManifest(files, "abc")
+    const manifest = buildSkillManifest(files)
     for (const skill of manifest.skills) {
       expect(skill.description.length).toBeLessThan(1024)
       expect(skill.name).toMatch(/^[a-z0-9]+(-[a-z0-9]+)*$/)
@@ -54,7 +56,7 @@ describe("buildSkillManifest", () => {
   })
 
   it("refuses a skill without a description", () => {
-    expect(() => buildSkillManifest([{ path: "x/SKILL.md", content: "---\nname: x\n---\nbody" }], "f")).toThrow(
+    expect(() => buildSkillManifest([{ path: "x/SKILL.md", content: "---\nname: x\n---\nbody" }])).toThrow(
       "skills/x/SKILL.md: invalid frontmatter",
     )
   })
@@ -62,7 +64,9 @@ describe("buildSkillManifest", () => {
 
 describe("frontmatter", () => {
   const skillFile = (content: string): SkillFile[] => [{ path: "x/SKILL.md", content }]
-  const firstSkill = (content: string) => buildSkillManifest(skillFile(content), "f").skills[0]
+  const firstSkill = (content: string) => buildSkillManifest(skillFile(content)).skills[0]
+  const versionOf = async (content: string) =>
+    (await loadSkill(manifestSource(buildSkillManifest(skillFile(content))), "x")).skill.metadata["version"]
 
   it.each([
     { label: "no frontmatter", content: "body only" },
@@ -75,15 +79,15 @@ describe("frontmatter", () => {
     },
     { label: "YAML that does not parse", content: "---\nname: x\ndescription: Review: a diff\n---\nbody" },
   ])("refuses $label", ({ content }) => {
-    expect(() => buildSkillManifest(skillFile(content), "f")).toThrow("skills/x/SKILL.md: invalid frontmatter")
+    expect(() => buildSkillManifest(skillFile(content))).toThrow("skills/x/SKILL.md: invalid frontmatter")
   })
 
-  it("reads a numeric metadata.version as a string", () => {
-    expect(firstSkill("---\nname: x\ndescription: d\nmetadata:\n  version: 2\n---\nbody")?.version).toBe("2")
+  it("reads a numeric metadata.version as a string", async () => {
+    expect(await versionOf("---\nname: x\ndescription: d\nmetadata:\n  version: 2\n---\nbody")).toBe("2")
   })
 
-  it("gives a skill without metadata no version", () => {
-    expect(firstSkill("---\nname: x\ndescription: d\n---\nbody")?.version).toBeUndefined()
+  it("gives a skill without metadata no version", async () => {
+    expect(await versionOf("---\nname: x\ndescription: d\n---\nbody")).toBeUndefined()
   })
 
   it("keeps the other metadata keys, which the harness reads to hide a skill", () => {
@@ -113,43 +117,47 @@ describe("fingerprintOf", () => {
   })
 })
 
+const severitySkill = () =>
+  loadSkill(
+    manifestSource({
+      id: "test",
+      skills: [
+        {
+          name: "review",
+          description: "d",
+          body: "Steps.",
+          metadata: { version: "1" },
+          resources: [{ path: "references/severity.md", kind: "reference", encoding: "text", content: "Blocking.\n" }],
+        },
+      ],
+    }),
+    "review",
+  )
+
 describe("renderActivatedSkill", () => {
-  it("wraps the body in skill_content with the resource list", () => {
-    const text = renderActivatedSkill({
-      name: "review",
-      description: "d",
-      version: "1",
-      body: "Steps.",
-      resources: [{ path: "references/severity.md", kind: "reference", encoding: "text", size: 12 }],
-    })
+  it("wraps the body in skill_content with the resource list", async () => {
+    const text = renderActivatedSkill(await severitySkill())
     expect(text).toBe(
       [
         '<skill_content name="review" version="1">',
         "Steps.",
         "<skill_resources>",
-        '  <file kind="reference" encoding="text" size="12">references/severity.md</file>',
+        '  <file kind="reference" encoding="text" size="10">references/severity.md</file>',
         "</skill_resources>",
         "</skill_content>",
         "",
         "Bundled resources:",
-        "- references/severity.md (reference, text, 12 bytes)",
+        "- references/severity.md (reference, text, 10 bytes)",
       ].join("\n"),
     )
   })
 })
 
 describe("renderSkillWithResources", () => {
-  const skill = {
-    name: "review",
-    description: "d",
-    version: "1",
-    body: "Steps.",
-    resources: [{ path: "references/severity.md", kind: "reference", encoding: "text", size: 10 }],
-  } satisfies SkillContent
-
-  it("follows the activated skill with each resource in the wrapper read_skill_resource returns", () => {
+  it("follows the activated skill with each resource in the wrapper read_skill_resource returns", async () => {
+    const skill = await severitySkill()
     const text = renderSkillWithResources(skill, [
-      { path: "references/severity.md", kind: "reference", encoding: "text", size: 10, content: "Blocking.\n" },
+      { path: skill.resources[0]!.path, kind: "reference", encoding: "text", size: 10, content: "Blocking.\n" },
     ])
     expect(text).toBe(
       [
@@ -162,46 +170,57 @@ describe("renderSkillWithResources", () => {
     )
   })
 
-  it("is the activated skill alone when there are no resources", () => {
+  it("is the activated skill alone when there are no resources", async () => {
+    const skill = await severitySkill()
     expect(renderSkillWithResources(skill, [])).toBe(renderActivatedSkill(skill))
   })
 })
 
-describe("manifestSource", () => {
-  const source = manifestSource(buildSkillManifest(files, "fingerprint"))
+const skillNames = async (source: SkillSource): Promise<string[]> => {
+  const listed = await source.list()
+  if (!listed.ok) throw listed.error
+  return listed.value.skills.map(({ skill }) => skill.name).sort()
+}
 
-  it("carries the manifest's id and fingerprint and lists the four skills", async () => {
-    expect([source.id, source.fingerprint]).toEqual(["builtin", "fingerprint"])
-    expect((await source.list()).map((s) => s.name).sort()).toEqual(["answer", "review", "summary", "verify"])
+describe("manifestSource", () => {
+  const source = manifestSource(buildSkillManifest(files))
+
+  it("carries the manifest's id and lists the four skills", async () => {
+    expect(source.id).toBe("builtin")
+    expect(await skillNames(source)).toEqual(["answer", "review", "summary", "verify"])
   })
 
   it("loads a skill with its resources as descriptors, without their content", async () => {
-    const review = await source.load("review")
-    expect(review?.resources?.map((r) => r.path).sort()).toEqual([
+    const review = await loadSkill(source, "review")
+    expect(review.resources.map((r) => r.path).sort()).toEqual([
       "CREDITS.md",
       "references/merge-danger.md",
       "references/severity.md",
       "references/smells.md",
       "references/tests.md",
     ])
-    for (const resource of review?.resources ?? []) expect(resource).not.toHaveProperty("content")
+    for (const resource of review.resources) expect(resource).not.toHaveProperty("content")
   })
 
   it("loads the summary skill with no resources of its own", async () => {
-    const summary = await source.load("summary")
-    expect(summary?.name).toBe("summary")
-    expect(summary?.resources ?? []).toEqual([])
+    const summary = await loadSkill(source, "summary")
+    expect(summary.skill.name).toBe("summary")
+    expect(summary.resources).toEqual([])
   })
 
   it("reads a resource with its content", async () => {
-    const resource = await source.readResource?.("review", "references/severity.md")
-    expect(resource?.content).toContain("blocking")
+    const resource = await loadResource(source, "review", "references/severity.md")
+    expect(resource.content).toContain("blocking")
   })
 
-  it("resolves to null for an unknown skill or resource", async () => {
-    expect(await source.load("nope")).toBeNull()
-    expect(await source.readResource?.("review", "missing.md")).toBeNull()
-    expect(await source.readResource?.("nope", "references/severity.md")).toBeNull()
+  it("rejects an unknown skill or resource, naming it", async () => {
+    await expect(loadSkill(source, "nope")).rejects.toThrow("the nope skill is missing from the bundle")
+    await expect(loadResource(source, "review", "missing.md")).rejects.toThrow(
+      "the review skill's resource missing.md is missing from the bundle",
+    )
+    await expect(loadResource(source, "nope", "references/severity.md")).rejects.toThrow(
+      "the nope skill is missing from the bundle",
+    )
   })
 })
 
@@ -213,15 +232,15 @@ describe("bundledSkills", () => {
   it("lists the four skills and serves a reference through the source", async () => {
     const { source, fingerprint } = await bundledSkills()
     expect(fingerprint).toBe(await fingerprintOf(files))
-    expect((await source.list()).map((s) => s.name).sort()).toEqual(["answer", "review", "summary", "verify"])
-    const resource = await source.readResource?.("review", "references/severity.md")
-    expect(resource?.content).toContain("blocking")
+    expect(await skillNames(source)).toEqual(["answer", "review", "summary", "verify"])
+    const resource = await loadResource(source, "review", "references/severity.md")
+    expect(resource.content).toContain("blocking")
   })
 
   it("marks exactly the four files under references/ as the review skill's references, so its instructions carry all of them", async () => {
-    const review = await (await bundledSkills()).source.load("review")
-    const references = review?.resources?.filter(({ kind }) => kind === "reference").map(({ path }) => path)
-    expect(references?.sort()).toEqual([
+    const review = await loadSkill((await bundledSkills()).source, "review")
+    const references = review.resources.filter(({ kind }) => kind === "reference").map(({ path }) => path)
+    expect(references.sort()).toEqual([
       "references/merge-danger.md",
       "references/severity.md",
       "references/smells.md",
@@ -230,56 +249,60 @@ describe("bundledSkills", () => {
   })
 
   it("tells the review to claim only what the code shows, since the model can't build or run it", async () => {
-    const review = await (await bundledSkills()).source.load("review")
-    expect(review?.body).toContain("You can't build, run or test the code")
+    const review = await loadSkill((await bundledSkills()).source, "review")
+    expect(review.skill.body).toContain("You can't build, run or test the code")
   })
 
   it("points the standards check at the heading the host renders the repository's rules under, and has a standard finding's basis name the standards file and the rule", async () => {
-    const review = await (await bundledSkills()).source.load("review")
+    const review = await loadSkill((await bundledSkills()).source, "review")
     const heading = renderStandards([{ path: "CLAUDE.md", text: "Rules.", source: "root" }]).text.split("\n")[0]
     expect(heading).toBe("## Repository standards")
-    expect(review?.body).toContain(`the repository's own rules under \`${heading}\` in your instructions, when present`)
-    expect(review?.body).toContain(
+    expect(review.skill.body).toContain(
+      `the repository's own rules under \`${heading}\` in your instructions, when present`,
+    )
+    expect(review.skill.body).toContain(
       "A `standard` finding's basis names the standards file and the rule, such as `CLAUDE.md: no comments of any kind`, a smell by its name, or an activated repository skill; the host refuses a `standard` basis that names none of them.",
     )
   })
 
   it("tells the review to check the docs under review and the docs mentioning the change, and to anchor a stale doc on the changed code line", async () => {
-    const review = await (await bundledSkills()).source.load("review")
-    expect(review?.body).toContain("- **Docs**: for each file under `## Docs under review`")
-    expect(review?.body).toContain("## Docs mentioning the change")
-    expect(review?.body).toContain("anchors on the changed code line")
-    expect(review?.description).toContain("docs")
+    const review = await loadSkill((await bundledSkills()).source, "review")
+    expect(review.skill.body).toContain("- **Docs**: for each file under `## Docs under review`")
+    expect(review.skill.body).toContain("## Docs mentioning the change")
+    expect(review.skill.body).toContain("anchors on the changed code line")
+    expect(review.skill.description).toContain("docs")
   })
 
   it("tells the review to use activate_skill with a matching skill's name before step 2, in the words of the catalog's list headed Available skills, and to grade the finding the skill asks for as a standard finding", async () => {
-    const review = await (await bundledSkills()).source.load("review")
-    expect(review?.body).toContain(
+    const review = await loadSkill((await bundledSkills()).source, "review")
+    expect(review.skill.body).toContain(
       "A list headed `Available skills` in your prompt names the repository's own skills. When one's description matches this pull request, use `activate_skill` with its name before step 2. That skill supplements this one: this procedure and `submit_review` stay in force, the repository's skill supplies checks and vocabulary, and a tool it names that you do not have is skipped. A finding a repository skill asks for is a `standard` finding, graded suggestion or nitpick, whose basis names the skill's `SKILL.md` and the rule.",
     )
   })
 
   it("skips only the smells tooling enforces, so a repository rule a linter enforces is still reported", async () => {
-    const smells = await (await bundledSkills()).source.readResource?.("review", "references/smells.md")
-    expect(smells?.content).toContain(
+    const smells = await loadResource((await bundledSkills()).source, "review", "references/smells.md")
+    expect(smells.content).toContain(
       "Skip a smell that tooling already enforces; a repository rule under `## Repository standards` is reported even when a linter enforces it, since the review cannot run the linter.",
     )
-    expect(smells?.content).not.toContain("Like any standard")
+    expect(smells.content).not.toContain("Like any standard")
   })
 
   it("names the files that need a walkthrough row in an incremental review, in its step and in its completion criterion", async () => {
-    const review = await (await bundledSkills()).source.load("review")
-    expect(review?.body).toContain("one sentence on what changed in the file, never what the review did or saw there")
-    expect(review?.body).toContain(
+    const review = await loadSkill((await bundledSkills()).source, "review")
+    expect(review.skill.body).toContain(
+      "one sentence on what changed in the file, never what the review did or saw there",
+    )
+    expect(review.skill.body).toContain(
       "Every changed file gets a row; in an incremental review, every file under `## Changes since your last review`.",
     )
-    expect(review?.body).toContain(
+    expect(review.skill.body).toContain(
       "Done when every changed file, or in an incremental review every file under `## Changes since your last review`, has a walkthrough row, every finding has an anchor, a quote and a basis, and `merge_danger` states the door and the blast radius.",
     )
   })
 
   it("points verify at the patches heading and the held-back mark its prompt writes, the severity reference it is handed, its tool budget and submit_verdicts", async () => {
-    const verify = await (await bundledSkills()).source.load("verify")
+    const verify = await loadSkill((await bundledSkills()).source, "verify")
     const held = {
       path: "src/a.ts",
       line: 40,
@@ -300,20 +323,19 @@ describe("bundledSkills", () => {
     ])
     for (const mark of ["`## Patches`", "`held back:`"]) {
       expect(prompt).toContain(mark.slice(1, -1))
-      expect(verify?.body).toContain(mark)
+      expect(verify.skill.body).toContain(mark)
     }
-    expect(verify?.body).toContain("`references/severity.md`, below")
-    expect(verify?.body).toContain("For a `docs` finding anchored on code, `read_file` the doc")
-    expect(verify?.body).toContain("and check that the doc makes the claim")
-    expect(verify?.body).toContain(`at most ${VERIFY_TOOL_BUDGET} tool calls`)
-    expect(verify?.body).toContain(`\`${SUBMIT_VERDICTS_TOOL}\``)
+    expect(verify.skill.body).toContain("`references/severity.md`, below")
+    expect(verify.skill.body).toContain("For a `docs` finding anchored on code, `read_file` the doc")
+    expect(verify.skill.body).toContain("and check that the doc makes the claim")
+    expect(verify.skill.body).toContain(`at most ${VERIFY_TOOL_BUDGET} tool calls`)
+    expect(verify.skill.body).toContain(`\`${SUBMIT_VERDICTS_TOOL}\``)
   })
 })
 
 describe("the answer skill", () => {
   it("tells the model when to resolve its own thread, and never on the author's word alone", async () => {
-    const skill = await (await bundledSkills()).source.load("answer")
-    if (skill === null) throw new Error("the answer skill is missing")
+    const skill = await loadSkill((await bundledSkills()).source, "answer")
     const text = renderActivatedSkill(skill)
     expect(text).toContain("resolve_thread")
     expect(text).toContain("withdrawn")
@@ -322,8 +344,7 @@ describe("the answer skill", () => {
   })
 
   it("speaks of the reviewer's own threads without naming a bot, so any deploy can use it", async () => {
-    const skill = await (await bundledSkills()).source.load("answer")
-    if (skill === null) throw new Error("the answer skill is missing")
+    const skill = await loadSkill((await bundledSkills()).source, "answer")
     const text = renderActivatedSkill(skill)
     expect(text).not.toContain("andabot")
     expect(text).toContain("In one of your own threads")

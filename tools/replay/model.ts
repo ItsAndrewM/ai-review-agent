@@ -30,7 +30,7 @@ export interface ReplayModel {
 }
 
 export function thinkingLevelOf(value: string | undefined): ThinkingLevelSetting {
-  return reviewThinkingLevel(value ?? "low")
+  return reviewThinkingLevel(value ?? "high")
 }
 
 export function openModel(options: ModelOptions): ReplayModel {

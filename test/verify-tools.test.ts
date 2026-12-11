@@ -1,5 +1,5 @@
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context"
-import { fauxProvider, Type } from "@earendil-works/pi-ai"
+import { fauxProvider } from "@earendil-works/pi-ai"
 import { createModels } from "@earendil-works/pi-ai/models"
 import {
   createRegistry,
@@ -13,7 +13,9 @@ import {
   type Extension,
   type ToolExecutionApi,
   type ToolExecutionResult,
+  type ToolPark,
 } from "@earendil-works/pi-durable"
+import { Type } from "typebox"
 import { Value } from "typebox/value"
 import { describe, expect, it } from "vitest"
 import { GitHubClient, type PullRequestInfo } from "../src/github/client.ts"
@@ -76,7 +78,7 @@ interface CalledWithoutHarness {
     args?: ToolArgs,
     api?: Pick<ToolExecutionApi, "conversationId">,
     context?: Context,
-  ): Promise<ToolExecutionResult>
+  ): Promise<ToolExecutionResult | ToolPark>
 }
 
 function toolOf(extension: Extension, name: string) {

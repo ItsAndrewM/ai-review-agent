@@ -4,6 +4,8 @@ import { NO_DOCS, reviewPrompt, systemPrompt } from "../../src/review/prompt.ts"
 import {
   buildSkillManifest,
   fingerprintOf,
+  loadReferences,
+  loadSkill,
   manifestSource,
   renderSkillWithResources,
   type SkillFile,
@@ -39,19 +41,9 @@ export async function reviewSkillFiles(): Promise<SkillFile[]> {
 export async function reviewSkill(): Promise<ReviewSkill> {
   const files = await reviewSkillFiles()
   const fingerprint = await fingerprintOf(files)
-  const source = manifestSource(buildSkillManifest(files, fingerprint))
-  const skill = await source.load("review")
-  if (skill === null) throw new Error("The review skill is missing from skills/")
-  const references = await Promise.all(
-    (skill.resources ?? [])
-      .filter(({ kind }) => kind === "reference")
-      .map(async ({ path }) => {
-        const reference = await source.readResource?.("review", path)
-        if (reference === null || reference === undefined)
-          throw new Error(`The review skill's reference ${path} is missing`)
-        return reference
-      }),
-  )
+  const source = manifestSource(buildSkillManifest(files))
+  const skill = await loadSkill(source, "review")
+  const references = await loadReferences(source, skill)
   return { rendered: renderSkillWithResources(skill, references), fingerprint }
 }
 

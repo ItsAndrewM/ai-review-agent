@@ -10,7 +10,7 @@ Status: phase 1, the walking skeleton, is built, deployed and reviewing this rep
 | --- | --- | --- |
 | Agent harness | Pi Durable through the Agents SDK's `PiHarness` | Every turn, tool call and piece of state is committed before it is shown; idempotent submissions by request id; hooks before and after tool calls; survives eviction. Smallest loop of the three options. |
 | Approval policy | Request changes on actionable findings, approve when they are resolved; `@andabot approve` approves one reviewed head past andabot's own judgment (#212) | CodeRabbit's request-changes workflow, which is the feature worth keeping, and its `approve` command, so a person who read the findings can disagree. |
-| Plan | Workers Paid, since 17 Oct 2026 | Unlocks Workers AI's paid models, such as Kimi K2.7 Code, and Containers for the sandbox tier. Reviews run on GLM-5.3 Flash since #2 compared models on 19 Oct 2026. |
+| Plan | Workers Paid, since 17 Oct 2026 | Unlocks Workers AI's paid models, such as Kimi K2.7 Code, and Containers for the sandbox tier. Reviews ran on GLM-5.3 Flash from #2's model comparison on 19 Oct 2026 until Workers AI retired it on 20 Nov 2026, and run on DeepSeek V4.1 Flash since. |
 | Repos | Andrew's own repos, public and private, through one GitHub App named `andabot` | An App's approval counts toward required reviews like a person's. The default Actions token's does not without an org setting. |
 | State | One Durable Object per pull request | Memory per PR for chat follow-ups, the approval state machine and incremental review live where the PR does. |
 
@@ -339,7 +339,7 @@ Workers AI through the Pi AI provider, with AI Gateway for anything else. The ac
 
 | Role | First choice | Fallback | Why |
 | --- | --- | --- | --- |
-| Review, one pass (phase 1, live) | `@cf/zai-org/glm-5.3-flash` | | On #2 it caught all five of #9's planted defects with no false positive and posted through the tool, for under a cent a review. gpt-oss-120b caught 4 or 5 and skipped the tool on #18 and #19, Gemma 4 26B caught 4 and leaned on the text fallback, and Qwen3.8-27B's stream died mid-review. No model has caught #38's defect yet |
+| Review, one pass (phase 1, live) | `@cf/deepseek-ai/deepseek-v4.1-flash-1017` | | Replaced GLM-5.3 Flash, retired on 20 Nov 2026, as the cheaper of Cloudflare's two recommended replacements; not yet measured on #2's fixtures. On #2 GLM-5.3 Flash caught all five of #9's planted defects with no false positive and posted through the tool, for under a cent a review. gpt-oss-120b caught 4 or 5 and skipped the tool on #18 and #19, Gemma 4 26B caught 4 and leaned on the text fallback, and Qwen3.8-27B's stream died mid-review. No model has caught #38's defect yet |
 | Draft findings and walkthrough (phase 2) | `@cf/zai-org/glm-5.3-flash` | `@cf/zai-org/glm-4.7-flash` | Cheap per token, long context, good enough for candidates |
 | Verify findings (phase 2, built, off) | `VERIFY_MODEL`, empty after #31's replay found no passing model | | GLM-5.3 Flash failed the hard rule and severity targets in three runs; Kimi K2.7 Code failed the `await` demotion target in its first two complete runs, then hit the spend cap during the third. A repository's `model.verify` overrides the variable only when a passing default is set. [Measurement](https://github.com/ItsAndrewM/ai-review-agent/issues/31#issuecomment-6389469628) |
 | Chat replies (phase 2) | `@cf/moonshotai/kimi-k2.7-code` | `@cf/openai/gpt-oss-120b` | Code-tuned, stronger reasoning, called on a small input |
